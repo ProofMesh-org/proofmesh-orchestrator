@@ -1,3 +1,4 @@
+# @author 署名：406464 — 大肥鱼 @ DeepSeek Harness
 """Unix Domain Socket JSON-RPC 2.0 server & client for colocated same-server closed loop."""
 
 from __future__ import annotations
@@ -13,10 +14,12 @@ from typing import Any, Callable
 from ..config import redact_secrets
 
 MAX_LINE_BYTES = 4 * 1024 * 1024  # Matches pm-router /mcp 4 MiB ceiling
+UDS_AVAILABLE = hasattr(socket, "AF_UNIX") and hasattr(socketserver, "UnixStreamServer")
 
 
-class _UnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    daemon_threads = True
+def _require_uds() -> None:
+    if not UDS_AVAILABLE:
+        raise NotImplementedError("Unix domain sockets are unavailable in this Python build")
 
 
 class ColocatedUdsServer:
@@ -32,12 +35,18 @@ class ColocatedUdsServer:
         self.socket_path = Path(socket_path)
         self.handlers = dict(handlers)
         self.mode = mode
-        self._server: _UnixStreamServer | None = None
+        self._server: socketserver.BaseServer | None = None
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
         if self._server is not None:
             return
+        _require_uds()
+
+        # UnixStreamServer is absent on some builds, including Windows Python.
+        class _UnixStreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         if self.socket_path.exists():
             if not self.socket_path.is_socket():
@@ -80,7 +89,7 @@ class ColocatedUdsServer:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
-        if self.socket_path.is_socket():
+        if UDS_AVAILABLE and self.socket_path.is_socket():
             self.socket_path.unlink(missing_ok=True)
 
 
@@ -121,6 +130,7 @@ class UdsRpcClient:
         self._seq = 0
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        _require_uds()
         self._seq += 1
         frame = {
             "jsonrpc": "2.0",
