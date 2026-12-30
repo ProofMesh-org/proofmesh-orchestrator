@@ -36,7 +36,19 @@ python3 -m proofmesh_orchestrator.cli analyze-cascade --demo-consecutive --chang
 python3 -m proofmesh_orchestrator.cli analyze-cascade --demo-consecutive --changed pairStep --change-kind statement_changed
 
 # 3. 审计 pmev-shadow 的 shadow.db 72h 窗口门禁与 D12 排空状态
-python3 -m proofmesh_orchestrator.cli audit-shadow --shadow-db /path/to/shadow.db --window-hours 72 --min-compared 1000
+python3 -m proofmesh_orchestrator.cli audit-shadow --shadow-db /path/to/shadow.db --window-hours 72 --min-compared 3000 \
+    --evidence /path/to/reviewed-window.json --pending-notices "$MEASURED_PENDING_NOTICES"
 ```
+
+### 影子审计输入
+
+请使用在窗口终点停止新提交并已排空的专用账本。审计只读取本机原生 `shadow.db` 和同一窗口经独立核对的 JSON。外部记录包含以下字段。
+
+- `start_ms`、`end_ms` 为起止 Unix 毫秒，间隔与指定窗口一致且至少 72 小时。`uninterrupted` 和 `old_history_reverified` 均须为 true。
+- `ingress` 数组中每项包含 `lane`、`id_hash`、`request_sha256` 和正整数 `sends`。用请求编号的 SHA-256 和代理采用的请求摘要逐档对账，重试只增加提交次数。不要从待审库反推入口数据。
+- `protocol_errors` 和 `candidate_notifications` 为零，`verified_receipt_pairs` 与独立正式裁决数一致，`rollback_ms` 为正整数。另以 `--pending-notices` 指定实测积压。缺证、超时、未比较和不完整日志均阻止通过。
+- 当前门槛限定独立的正式窗口，至少 3,000 笔有效通过或拒绝裁决。单次快照超过 10 万作业或 50 万提交、包含草稿或未知结构时需另行复核。只读排空检查还要求提供队列、租约、忙碌槽位计数和完整的非空影子账本。
+
+检查器不重新验签，也不确认外部证据的真实性。通过检查不授权切流。
 
 详见 [docs/ROADMAP.md](docs/ROADMAP.md) 与 [docs/PM_HOST_INTEGRATION.md](docs/PM_HOST_INTEGRATION.md)。

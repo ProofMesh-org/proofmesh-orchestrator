@@ -240,8 +240,9 @@ def compile_dag(
         nonlocal synthetic_hubs
         layer_idx = 0
         current = items
-        pending_steps: list[ReplanStep] = []
+        layers: list[list[ReplanStep]] = []
         while len(current) > max_fanout:
+            pending_steps: list[ReplanStep] = []
             num_groups = math.ceil(len(current) / max_fanout)
             next_layer: list[CompiledChildSpec] = []
             for g in range(num_groups):
@@ -268,6 +269,7 @@ def compile_dag(
                         auto_proof=None,
                     )
                 )
+            layers.append(pending_steps)
             current = next_layer
             layer_idx += 1
 
@@ -281,9 +283,9 @@ def compile_dag(
                 glue_proof=root_glue,
             )
         )
-        # Emit top-down so every parent hub exists in PM before its own replan_node executes!
-        for step in reversed(pending_steps):
-            replan_steps.append(step)
+        # Parents first, but keep the topological order of sibling groups.
+        for layer in reversed(layers):
+            replan_steps.extend(layer)
         return current
 
     build_hub_layers(ordered_children)

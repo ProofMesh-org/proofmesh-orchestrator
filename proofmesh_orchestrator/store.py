@@ -36,9 +36,11 @@ def open_readonly_sqlite(path: Path) -> sqlite3.Connection:
     """Open an external SQLite database (e.g., shadow.db or pmev.sqlite3) strictly read-only."""
     if not path.is_file():
         raise FileNotFoundError(f"SQLite file not found: {path}")
-    uri = f"file:{path.resolve()}?mode=ro"
+    uri = path.resolve().as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=2.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only=ON")
+    conn.execute("PRAGMA trusted_schema=OFF")
     return conn
 
 

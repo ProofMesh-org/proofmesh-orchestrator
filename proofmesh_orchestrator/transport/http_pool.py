@@ -1,3 +1,4 @@
+# @author 署名：406464 — 大肥鱼 @ DeepSeek Harness
 """Keep-Alive HTTP/1.1 client enforcing gzip, CSRF-safe headers, ETag caching, and 429 backoff."""
 
 from __future__ import annotations
@@ -14,8 +15,6 @@ import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
-
-from ..config import redact_secrets
 
 
 class UncertainWriteError(RuntimeError):
@@ -66,12 +65,16 @@ class HttpEndpointClient:
         max_backoff_secs: float = 16.0,
         sleep_fn=time.sleep,
     ) -> None:
-        parsed = urlsplit(base_url.rstrip("/"))
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            raise ValueError(f"invalid base_url: {base_url}")
+        try:
+            parsed = urlsplit(base_url.rstrip("/"))
+            if (parsed.scheme not in ("http", "https") or not parsed.hostname
+                    or parsed.username is not None or parsed.query or parsed.fragment):
+                raise ValueError
+            self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            raise ValueError("invalid HTTP endpoint") from None
         self.scheme = parsed.scheme
         self.host = parsed.hostname
-        self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
         self.base_path = parsed.path.rstrip("/")
         self._token = bearer_token
         self.timeout_secs = timeout_secs
@@ -134,8 +137,10 @@ class HttpEndpointClient:
             req_headers["Authorization"] = f"Bearer {self._token}"
         if headers:
             for k, v in headers.items():
-                # Omit Cookie & Origin unconditionally so pm-router same_origin passes cleanly.
-                if k.lower() not in ("cookie", "origin"):
+                # Each client's authentication and cache belong to one member.
+                if k.lower() == "authorization":
+                    raise ValueError("set bearer_token on the HTTP client")
+                if k.lower() not in ("cookie", "origin", "accept-encoding"):
                     req_headers[k] = v
 
         payload_bytes: bytes | None = None
@@ -161,7 +166,7 @@ class HttpEndpointClient:
 
             if not retry_on_429 or attempt_429 >= self.max_429_retries:
                 raise RateLimitExceededError(
-                    f"HTTP 429 on {method_u} {full_path} after {attempt_429} retries"
+                    f"HTTP 429 after {attempt_429} retries"
                 )
             wait_secs = self._parse_retry_after(resp, attempt_429)
             attempt_429 += 1
@@ -170,7 +175,7 @@ class HttpEndpointClient:
     def _parse_retry_after(self, resp: HttpResponse, attempt: int) -> float:
         raw = resp.headers.get("retry-after", "").strip()
         base: float | None = None
-        if raw.isdigit():
+        if raw.isdecimal() and len(raw) <= 9:
             base = float(int(raw))
         else:
             try:
@@ -224,10 +229,10 @@ class HttpEndpointClient:
                     reused = False
                     continue
                 if method not in ("GET", "HEAD"):
-                    raise UncertainWriteError(
-                        redact_secrets(f"uncertain {method} {full_path} disconnect: {type(exc).__name__}")
-                    ) from exc
+                    raise UncertainWriteError(f"HTTP disconnect ({type(exc).__name__})") from None
                 raise
-            except BaseException as exc:
+            except Exception as exc:
                 conn.close()
-                raise RuntimeError(redact_secrets(f"HTTP {method} {full_path} failed: {exc}")) from exc
+                # HTTP parsing errors can contain arbitrary body, URL or header data.
+                error = RuntimeError if method in ("GET", "HEAD") else UncertainWriteError
+                raise error(f"HTTP exchange failed ({type(exc).__name__})") from None

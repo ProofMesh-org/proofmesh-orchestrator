@@ -9,9 +9,8 @@ import signal
 import sys
 from typing import Sequence
 
-from .cascade import compute_cascade_impact, lower_chain_to_parallel_implications
 from .ceremony import CeremonySpec, build_ceremony_plan
-from .cutover import audit_shadow_window
+from .cutover import WindowEvidence, audit_shadow_window
 from .graph import LogicalDag, LogicalNode, compile_dag
 
 
@@ -46,6 +45,34 @@ def _demo_high_fanin_dag(fanin: int) -> LogicalDag:
     return LogicalDag(module_name="BSD.DemoFanin", nodes=tuple(leaves) + (root,))
 
 
+def _unique(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate field")
+    return result
+
+
+def _read_evidence(path: Path) -> WindowEvidence:
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("expected local evidence file")
+    with path.open("rb") as stream:
+        data = stream.read(32 * 1024 * 1024 + 1)
+    if len(data) > 32 * 1024 * 1024 or b"\x00" in data:
+        raise ValueError("bad evidence boundary")
+    document = json.loads(data.decode("utf-8", "strict"), object_pairs_hook=_unique)
+    if not isinstance(document, dict) or type(document.get("ingress")) is not list:
+        raise ValueError("missing external ingress")
+    index = {}
+    for record in document["ingress"]:
+        if type(record) is not dict or set(record) != {"lane", "id_hash", "request_sha256", "sends"}:
+            raise ValueError("invalid external ingress")
+        key = (record["lane"], record["id_hash"])
+        if key in index:
+            raise ValueError("duplicate external ingress")
+        index[key] = (record["request_sha256"], record["sends"])
+    return WindowEvidence(**(document | {"ingress": index}))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
@@ -65,11 +92,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_casc.add_argument("--changed", required=True, help="Logical node ID that changed")
     p_casc.add_argument("--change-kind", choices=("proof_only", "statement_changed"), default="proof_only")
 
-    p_shadow = sub.add_parser("audit-shadow", help="Audit pmev-shadow shadow.db over a 72h window")
+    p_shadow = sub.add_parser("audit-shadow", help="Check an M7 journal and its independent window evidence")
     p_shadow.add_argument("--shadow-db", type=Path, required=True)
     p_shadow.add_argument("--window-hours", type=float, default=72.0)
-    p_shadow.add_argument("--min-compared", type=int, default=1000)
-    p_shadow.add_argument("--pending-notices", type=int, default=0)
+    p_shadow.add_argument("--min-compared", type=int, default=3000)
+    p_shadow.add_argument("--pending-notices", type=int)
+    p_shadow.add_argument("--evidence", type=Path, help="reviewed counts and hashed ingress for the same closed window")
 
     p_cer = sub.add_parser("plan-ceremony", help="Validate disjoint multi-party TrustRoot ceremony spec")
     p_cer.add_argument("--spec", type=Path, required=True)
@@ -104,6 +132,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.cmd == "lower-chain":
+        from .cascade import lower_chain_to_parallel_implications
+
         layers = [(f"H{i}", f"Prop_{i}") for i in range(args.layers + 1)]
         lowered = lower_chain_to_parallel_implications(module_name="BSD.DeepChain", chain_layers=layers)
         summary = {
@@ -116,14 +146,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.cmd == "analyze-cascade":
+        from .cascade import compute_cascade_impact
+
         dag = _demo_consecutive_dag()
         impact = compute_cascade_impact(dag, changed_node_id=args.changed, change_kind=args.change_kind)
         print(json.dumps(impact.to_dict(), ensure_ascii=False, indent=2))
         return 0
 
     if args.cmd == "audit-shadow":
+        try:
+            proof = _read_evidence(args.evidence) if args.evidence else None
+        except (ValueError, TypeError, OSError, OverflowError, RecursionError):
+            print(json.dumps({"gate_passed": False, "reasons": ["invalid_external_evidence"]}))
+            return 1
         report = audit_shadow_window(
             args.shadow_db,
+            evidence=proof,
+            now_ms=proof.end_ms if proof is not None else None,
             window_hours=args.window_hours,
             min_compared=args.min_compared,
             pending_quarantine_notices=args.pending_notices,

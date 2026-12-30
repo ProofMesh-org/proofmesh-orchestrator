@@ -35,12 +35,30 @@ class GraphCompilerTests(unittest.TestCase):
             self.assertTrue(1 <= len(step.children) <= 8)
             for child in step.children:
                 self.assertLessEqual(len(child.depends_on), 32)
+                self.assertLessEqual(set(child.depends_on), materialized)
                 materialized.add(child.logical_id)
                 if child.kind == "leaf":
                     all_leaves_seen.add(child.logical_id)
 
         expected_leaves = {f"lem_{i:03d}" for i in range(100)} | {"mid_goal"}
         self.assertEqual(all_leaves_seen, expected_leaves)
+
+    def test_serial_chain_preserves_order_across_sibling_groups(self) -> None:
+        for length, fanout in [(9, 8), (70, 8), (378, 8), (33, 2)]:
+            with self.subTest(length=length, fanout=fanout):
+                leaves = [
+                    LogicalNode(f"step{i}", "True", (f"step{i - 1}",) if i else ())
+                    for i in range(length)
+                ]
+                root = LogicalNode("root", "True", (leaves[-1].node_id,), is_root=True)
+                plan = compile_dag(LogicalDag("Tests.Chain", (*leaves, root)), max_fanout=fanout)
+                emitted = [
+                    child.logical_id
+                    for step in plan.replan_steps
+                    for child in step.children
+                    if child.kind == "leaf"
+                ]
+                self.assertEqual(emitted, [node.node_id for node in leaves])
 
     def test_rejects_cycles_self_deps_orphans_and_undotted_module(self) -> None:
         with self.assertRaisesRegex(ValueError, "dot"):

@@ -1,3 +1,4 @@
+# @author 署名：406464 — 大肥鱼 @ DeepSeek Harness
 from __future__ import annotations
 
 import gzip
@@ -7,6 +8,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from proofmesh_orchestrator.config import EndpointBinding, SshHopConfig
 from proofmesh_orchestrator.transport import (
@@ -17,6 +19,7 @@ from proofmesh_orchestrator.transport import (
     UdsRpcClient,
     UncertainWriteError,
 )
+from proofmesh_orchestrator.transport import uds_server
 
 
 class TransportDualModeTests(unittest.TestCase):
@@ -124,6 +127,18 @@ class TransportDualModeTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_unsupported_uds_fails_at_use_before_touching_files(self) -> None:
+        with patch.object(uds_server, "UDS_AVAILABLE", False), tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "unused" / "orch.sock"
+            server = ColocatedUdsServer(path, {})
+            with self.assertRaisesRegex(NotImplementedError, "Unix domain sockets"):
+                server.start()
+            server.close()
+            with self.assertRaisesRegex(NotImplementedError, "Unix domain sockets"):
+                UdsRpcClient(path).call("ping")
+            self.assertFalse(path.parent.exists())
+
+    @unittest.skipUnless(uds_server.UDS_AVAILABLE, "requires Unix domain sockets")
     def test_colocated_uds_closed_loop_and_secret_redaction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             sock_path = Path(td) / "orch.sock"
