@@ -240,6 +240,20 @@ class DraftStubStore:
                                  CHECK (draft_status IN ('pending', 'draft_passed', 'draft_failed', 'stale_upstream', 'promoted')),
                 updated_at_ms    INTEGER NOT NULL
             ) STRICT;
+
+            -- The same stub ID can be reused for a revised interface. Invalidate old
+            -- drafts in the same write as the revision, leaving lease renewals alone.
+            CREATE TRIGGER IF NOT EXISTS invalidate_revised_stub_drafts
+            AFTER UPDATE OF declaration_name, type_sha256, dep_version ON interface_stubs
+            WHEN OLD.declaration_name != NEW.declaration_name
+              OR OLD.type_sha256 != NEW.type_sha256
+              OR OLD.dep_version != NEW.dep_version
+            BEGIN
+                UPDATE speculative_drafts
+                SET draft_status = 'stale_upstream', updated_at_ms = NEW.updated_at_ms
+                WHERE draft_status != 'stale_upstream'
+                  AND NEW.stub_id IN (SELECT value FROM json_each(upstream_stubs));
+            END;
             """
         )
 
