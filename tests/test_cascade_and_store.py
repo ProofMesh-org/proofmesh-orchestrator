@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -64,6 +65,43 @@ class CascadeAndStoreTests(unittest.TestCase):
         self.assertEqual(stmt_impact.lca_replan_target, "sixDividesThreeConsecutive")
         self.assertEqual(stmt_impact.lca_keep_children, ("tripleStep",))
         self.assertEqual(len(stmt_impact.dispatch_freeze_batches), 1)
+
+    def test_stub_revision_invalidates_only_drafts_using_the_previous_interface(self) -> None:
+        for change in ({"frozen_type": "Q"}, {"declaration_name": "Other"}, {"dep_version": 2}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as td:
+                with closing(DraftStubStore(Path(td))) as store:
+                    stub = dict(stub_id="step", owner_tag="a", declaration_name="Step", frozen_type="P")
+                    store.register_stub(**stub)
+                    store.register_stub(
+                        stub_id="step_extra", owner_tag="b", declaration_name="Extra", frozen_type="R"
+                    )
+                    for name, deps in (("old", ["step", "step_extra"]), ("other", ["step_extra"])):
+                        store.record_speculative_draft(
+                            draft_id=name, logical_id=name, upstream_stub_ids=deps, proof_body="draft"
+                        )
+
+                    store.register_stub(**(stub | change))
+                    store.record_speculative_draft(
+                        draft_id="new", logical_id="new", upstream_stub_ids=["step"], proof_body="updated"
+                    )
+                    independent = store.discharge_stub_and_find_promotable("step_extra")
+                    self.assertEqual([r["draft_id"] for r in independent], ["other"])
+                    ready = store.discharge_stub_and_find_promotable("step")
+                    ready_ids = {r["draft_id"] for r in ready}
+                    self.assertIn("new", ready_ids)
+                    self.assertNotIn("old", ready_ids)
+
+    def test_stub_renewal_preserves_drafts_for_an_unchanged_interface(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            with closing(DraftStubStore(Path(td))) as store:
+                stub = dict(stub_id="step", owner_tag="a", declaration_name="Step")
+                store.register_stub(**stub, frozen_type="P")
+                store.record_speculative_draft(
+                    draft_id="d", logical_id="leaf", upstream_stub_ids=["step"], proof_body="draft"
+                )
+                store.register_stub(**stub, frozen_type=" P ", ttl_secs=120)
+                ready = store.discharge_stub_and_find_promotable("step")
+                self.assertEqual([r["draft_id"] for r in ready], ["d"])
 
     def test_formal_vs_draft_sqlite_physical_isolation_and_dedup(self) -> None:
         with tempfile.TemporaryDirectory() as td:
